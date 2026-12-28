@@ -129,6 +129,11 @@ MIT
 
 ## 10. Änderungen
 
+**3.0 Build 18:**
+
+- Behoben: Die neueste Symcon-Version lehnte die automatische Migration der
+  Alben aus Version 2 ab.
+
 **3.0:**
 
 - Eine Bildliste pro Instanz statt mehrerer Alben, mit automatischer Migration

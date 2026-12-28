@@ -32,6 +32,7 @@ class ImageSlider extends IPSModuleStrict
         // "Create as new instance" or "Discard".
         $this->RegisterPropertyString('Albums', '[]');
         $this->RegisterAttributeBoolean('AlbumsMigrated', false);
+        $this->RegisterAttributeString('PendingMigration', '');
 
         $this->RegisterAttributeString('HookToken', '');
 
@@ -55,8 +56,8 @@ class ImageSlider extends IPSModuleStrict
 
         if (IPS_GetKernelRunlevel() !== KR_READY) {
             $this->RegisterMessage(0, IPS_KERNELSTARTED);
-        } elseif ($this->MigrateAlbums()) {
-            return;
+        } else {
+            $this->MigrateAlbums();
         }
 
         if ($this->ReadAttributeString('HookToken') === '') {
@@ -399,7 +400,9 @@ class ImageSlider extends IPSModuleStrict
 
     private function GetConfiguredImageEntries(): array
     {
-        return $this->NormalizeImages(json_decode($this->ReadPropertyString('Images'), true));
+        $images = $this->GetPendingMigration()['Images']['New'] ?? $this->ReadPropertyString('Images');
+
+        return $this->NormalizeImages(json_decode($images, true));
     }
 
     private function NormalizeImages(mixed $images): array
@@ -523,17 +526,64 @@ class ImageSlider extends IPSModuleStrict
 
     // One-time migration from 2.x: the first album becomes the image list,
     // further albums remain in "Albums" until the user creates instances or discards them.
-    private function MigrateAlbums(): bool
+    // Symcon refuses IPS_ApplyChanges of an instance within its own ApplyChanges, so a
+    // timer saves the result afterwards, unless the lists have been changed meanwhile.
+    // Until then the instance works with the values in the attribute; they survive a restart.
+    private function MigrateAlbums(): void
     {
-        if ($this->ReadAttributeBoolean('AlbumsMigrated')) {
-            return false;
+        if (!$this->ReadAttributeBoolean('AlbumsMigrated')) {
+            $this->PrepareMigration();
+            $this->WriteAttributeBoolean('AlbumsMigrated', true);
         }
 
-        $this->WriteAttributeBoolean('AlbumsMigrated', true);
+        $pending = $this->GetPendingMigration();
+
+        if (count($pending) === 0) {
+            // Saved, or the lists have been changed by someone else.
+            $this->WriteAttributeString('PendingMigration', '');
+            return;
+        }
+
+        $conditions = [];
+        $changes = [];
+
+        foreach ($pending as $property => $values) {
+            $conditions[] = sprintf("IPS_GetProperty(%d, '%s') === %s", $this->InstanceID, $property, var_export($values['Old'], true));
+            $changes[] = sprintf("IPS_SetProperty(%d, '%s', %s);", $this->InstanceID, $property, var_export($values['New'], true));
+        }
+
+        $this->RegisterOnceTimer('StoreMigration', sprintf(
+            'if (%s) { %s IPS_ApplyChanges(%d); }',
+            implode(' && ', $conditions),
+            implode(' ', $changes),
+            $this->InstanceID
+        ));
+    }
+
+    // Migrated lists that are not saved yet: property => Old/New. Empty as soon as a property differs from Old.
+    private function GetPendingMigration(): array
+    {
+        $pending = json_decode($this->ReadAttributeString('PendingMigration'), true);
+
+        if (!is_array($pending)) {
+            return [];
+        }
+
+        foreach ($pending as $property => $values) {
+            if ($this->ReadPropertyString($property) !== $values['Old']) {
+                return [];
+            }
+        }
+
+        return $pending;
+    }
+
+    private function PrepareMigration(): void
+    {
         $albums = $this->GetLegacyAlbums();
 
         if (count($albums) === 0) {
-            return false;
+            return;
         }
 
         $this->SendDebug('Migration', sprintf('Migrating %d album(s) from version 2', count($albums)), 0);
@@ -549,14 +599,21 @@ class ImageSlider extends IPSModuleStrict
             );
         }
 
+        $pending = [
+            'Albums' => [
+                'Old' => $this->ReadPropertyString('Albums'),
+                'New' => (string) json_encode(array_slice($albums, 1))
+            ]
+        ];
+
         if (count($this->GetConfiguredImageEntries()) === 0) {
-            IPS_SetProperty($this->InstanceID, 'Images', (string) json_encode($albums[0]['Images']));
+            $pending['Images'] = [
+                'Old' => $this->ReadPropertyString('Images'),
+                'New' => (string) json_encode($albums[0]['Images'])
+            ];
         }
 
-        IPS_SetProperty($this->InstanceID, 'Albums', (string) json_encode(array_slice($albums, 1)));
-        IPS_ApplyChanges($this->InstanceID);
-
-        return true;
+        $this->WriteAttributeString('PendingMigration', (string) json_encode($pending));
     }
 
     private function GetLegacyAlbums(): array

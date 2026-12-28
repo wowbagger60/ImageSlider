@@ -126,6 +126,11 @@ MIT
 
 ## 10. Changes
 
+**3.0 Build 18:**
+
+- Fixed: the latest Symcon version refused the automatic migration of albums from
+  version 2.
+
 **3.0:**
 
 - One image list per instance instead of several albums, with automatic migration
